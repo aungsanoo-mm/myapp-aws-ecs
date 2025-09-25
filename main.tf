@@ -14,7 +14,10 @@ provider "aws" {
 
 # Data source for existing ECR repository
 data "aws_ecr_repository" "myapp" {
-  name = "myapp"  # Your existing ECR repository name
+  name = "myapp" 
+}
+data "aws_availability_zones" "available" {
+  state = "available"
 }
 
 # VPC Setup
@@ -285,7 +288,7 @@ resource "aws_ecs_service" "main" {
   name            = "expense-tracker-service"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.main.arn
-  desired_count   = 1
+  desired_count   = 2
   launch_type     = "FARGATE"
 
   network_configuration {
@@ -352,6 +355,32 @@ resource "aws_iam_role_policy" "ecr_access" {
   })
 }
 
+# Add Auto Scaling for resilience
+resource "aws_appautoscaling_target" "ecs_target" {
+  max_capacity       = 4
+  min_capacity       = 2  # ← Minimum 2 tasks always running
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.main.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+
+resource "aws_appautoscaling_policy" "ecs_scaling" {
+  name               = "scale-by-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.ecs_target.resource_id
+  scalable_dimension = aws_appautoscaling_target.ecs_target.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.ecs_target.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+    target_value = 70.0
+    scale_in_cooldown = 120
+    scale_out_cooldown = 60
+  }
+}
+
 resource "aws_iam_role" "ecs_task_role" {
   name = "ecs_task_role"
 
@@ -373,9 +402,4 @@ resource "aws_iam_role" "ecs_task_role" {
 resource "aws_cloudwatch_log_group" "main" {
   name              = "/ecs/expense-tracker"
   retention_in_days = 30
-}
-
-# Data sources
-data "aws_availability_zones" "available" {
-  state = "available"
 }
